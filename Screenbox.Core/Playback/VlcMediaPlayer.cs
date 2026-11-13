@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using LibVLCSharp.Shared;
 using Screenbox.Core.Events;
@@ -111,7 +112,16 @@ public sealed class VlcMediaPlayer : IMediaPlayer
             int iVal = (int)(value * 100);
             if (VlcPlayer.Volume != iVal && VlcPlayer.Volume >= 0)
             {
-                VlcPlayer.Volume = iVal;
+                Interlocked.Exchange(ref _volumeRestoreCount, 0);
+                _isSettingUserVolume = true;
+                try
+                {
+                    VlcPlayer.Volume = iVal;
+                }
+                finally
+                {
+                    _isSettingUserVolume = false;
+                }
             }
         }
     }
@@ -278,6 +288,20 @@ public sealed class VlcMediaPlayer : IMediaPlayer
     private MediaPlaybackState _playbackState;
     private VlcPlaybackItem? _playbackItem;
 
+    // Volume restore state for issue #621; see VlcPlayer_VolumeChanged.
+    // Restores per item or user volume change, capped as a safeguard against any feedback loop with LibVLC.
+    private const int MaxVolumeRestores = 8;
+    // A restore whose volume report has not arrived within this time is assumed to report nothing.
+    private const long RestoreEchoTimeoutMs = 500;
+    private int _volumeRestoreCount;
+    private int _pendingRestoreEchoes;
+    private long _lastRestoreTimestamp;
+
+    // True while this thread sets the volume on behalf of Volume, so that the report it raises synchronously is not
+    // mistaken for a new audio stream.
+    [ThreadStatic]
+    private static bool _isSettingUserVolume;
+
     public VlcMediaPlayer(LibVLC libVlc)
     {
         LibVlc = libVlc;
@@ -288,7 +312,7 @@ public sealed class VlcMediaPlayer : IMediaPlayer
         VlcPlayer.TimeChanged += VlcPlayer_TimeChanged;
         VlcPlayer.Muted += (s, e) => IsMutedChanged?.Invoke(this, EventArgs.Empty);
         VlcPlayer.Unmuted += (s, e) => IsMutedChanged?.Invoke(this, EventArgs.Empty);
-        VlcPlayer.VolumeChanged += (s, e) => VolumeChanged?.Invoke(this, EventArgs.Empty);
+        VlcPlayer.VolumeChanged += VlcPlayer_VolumeChanged;
         VlcPlayer.Paused += (s, e) => PlaybackState = MediaPlaybackState.Paused;
         VlcPlayer.Stopped += (s, e) => PlaybackState = MediaPlaybackState.None;
         VlcPlayer.EncounteredError += VlcPlayer_EncounteredError;
@@ -419,8 +443,76 @@ public sealed class VlcMediaPlayer : IMediaPlayer
         }
     }
 
+    /// <summary>
+    /// Forwards volume changes and re-applies the volume above 100% whenever a new audio stream reports it.
+    /// </summary>
+    /// <remarks>
+    /// Above 100%, the winstore audio output applies part of the volume as a software gain. Every new
+    /// audio stream starts with a fresh amplifier at unity gain, yet reports the previous volume, so the
+    /// next item plays quieter while the volume appears unchanged (issue #621). An item can start several
+    /// audio streams, for example when digital pass-through is attempted before decoding, or after an audio
+    /// track or format change. Each stream reports its volume after its amplifier exists, so every report
+    /// that is not caused by our own volume call is a point to re-apply the volume.
+    /// </remarks>
+    private void VlcPlayer_VolumeChanged(object? sender, MediaPlayerVolumeChangedEventArgs e)
+    {
+        VolumeChanged?.Invoke(this, EventArgs.Empty);
+
+        if (_isSettingUserVolume || TryConsumeRestoreEcho()) return;
+
+        // At or below 100% there is no software gain to lose.
+        if (e.Volume <= 1f) return;
+        if (Interlocked.Increment(ref _volumeRestoreCount) > MaxVolumeRestores) return;
+
+        // Escape LibVLC's native callback thread before calling back into it.
+        Task.Run(RestoreVolume);
+    }
+
+    /// <summary>
+    /// Sets the reported volume again, bypassing the equality check in <see cref="Volume"/>,
+    /// so that LibVLC re-applies its software gain to the current audio stream.
+    /// </summary>
+    private void RestoreVolume()
+    {
+        int volume = VlcPlayer.Volume;
+        if (volume <= 100) return;
+
+        // LibVLC reports the restored volume either synchronously or later from its own thread,
+        // when the audio output is busy; count it so that the report does not trigger another restore.
+        Volatile.Write(ref _lastRestoreTimestamp, Environment.TickCount64);
+        Interlocked.Increment(ref _pendingRestoreEchoes);
+        VlcPlayer.Volume = volume;
+    }
+
+    /// <summary>
+    /// Returns <see langword="true"/> if a volume report is the echo of a pending restore.
+    /// Pending restores older than <see cref="RestoreEchoTimeoutMs"/> are discarded, so that a restore
+    /// that never reports cannot hide the report of a new audio stream.
+    /// </summary>
+    private bool TryConsumeRestoreEcho()
+    {
+        while (true)
+        {
+            int pending = Volatile.Read(ref _pendingRestoreEchoes);
+            if (pending == 0) return false;
+
+            if (Environment.TickCount64 - Volatile.Read(ref _lastRestoreTimestamp) > RestoreEchoTimeoutMs)
+            {
+                Interlocked.Exchange(ref _pendingRestoreEchoes, 0);
+                return false;
+            }
+
+            if (Interlocked.CompareExchange(ref _pendingRestoreEchoes, pending - 1, pending) == pending)
+            {
+                return true;
+            }
+        }
+    }
+
     private void VlcPlayer_Opening(object? sender, EventArgs e)
     {
+        Interlocked.Exchange(ref _volumeRestoreCount, 0);
+        Interlocked.Exchange(ref _pendingRestoreEchoes, 0);
         MediaOpened?.Invoke(this, EventArgs.Empty);
         NaturalDuration = TimeSpan.Zero;
         PlaybackState = MediaPlaybackState.Opening;
