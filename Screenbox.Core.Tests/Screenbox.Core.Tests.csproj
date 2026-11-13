@@ -12,12 +12,24 @@
     <DisableRuntimeMarshalling>true</DisableRuntimeMarshalling>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <!-- Required by the pointer-based interop in Helpers/AudioSessionPeakMeter.cs and Helpers/PackageIdentity.cs. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.0" />
     <PackageReference Include="Microsoft.Extensions.Logging" Version="11.0.0" />
     <PackageReference Include="TUnit" Version="1.75.0" />
+  </ItemGroup>
+
+  <!--
+    Opt-in native LibVLC binaries for the real-audio tests in Playback/VlcMediaPlayerAudioTests.cs.
+    Off by default so regular test runs and CI stay lightweight; those tests skip themselves without it.
+    Set by scripts/Invoke-AudioTests.ps1, which also provides the package identity LibVLC.UWP needs.
+    The version must match the LibVLC.UWP reference in Screenbox.csproj.
+  -->
+  <ItemGroup Condition="'$(ScreenboxAudioTests)' == 'true'">
+    <PackageReference Include="LibVLC.UWP" Version="3.0.23-2608082208" />
   </ItemGroup>
 
   <ItemGroup>

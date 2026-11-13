@@ -55,6 +55,13 @@ Or by running the built test executable directly:
 Screenbox.Core.Tests\bin\x64\Release\net10.0-windows10.0.26100.0\Screenbox.Core.Tests.exe
 ```
 
+### Real-Audio Tests:
+`Playback/VlcMediaPlayerAudioTests` plays generated tones through LibVLC and checks the audible level with the Windows audio session peak meter. These tests skip themselves in regular runs because they need the native LibVLC binaries, an audio output device, and package identity (the UWP LibVLC build only loads in packaged processes). To run them, enable Windows **Developer Mode**, then:
+```pwsh
+./scripts/Invoke-AudioTests.ps1           # build with LibVLC, register the test output as a loose package, run
+./scripts/Invoke-AudioTests.ps1 -Remove   # unregister the test package
+```
+
 ---
 
 ## 📝 Information for Future Developers / AI Agents
