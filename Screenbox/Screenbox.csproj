@@ -73,4 +73,14 @@
     <ProjectReference Include="..\Screenbox.VideoView\Screenbox.VideoView.csproj" />
   </ItemGroup>
 
+  <!-- Desktop process that makes the window borderless. Packaged as a file, not referenced as an assembly. -->
+  <ItemGroup>
+    <ProjectReference Include="..\Screenbox.Borderless\Screenbox.Borderless.csproj"
+                      ReferenceOutputAssembly="false"
+                      SkipGetTargetFrameworkProperties="true"
+                      UndefineProperties="Platform;RuntimeIdentifier;RuntimeIdentifiers;SelfContained;PublishAot;TargetFramework" />
+    <Content Include="..\Screenbox.Borderless\bin\$(Configuration)\Screenbox.Borderless.exe"
+             Link="Screenbox.Borderless\Screenbox.Borderless.exe" />
+  </ItemGroup>
+
 </Project>

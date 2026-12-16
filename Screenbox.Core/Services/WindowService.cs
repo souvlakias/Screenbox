@@ -1,7 +1,10 @@
 using System;
+using System.Threading;
 using System.Threading.Tasks;
 using Screenbox.Core.Contexts;
 using Screenbox.Core.Enums;
+using Screenbox.Core.Helpers;
+using Windows.ApplicationModel.Core;
 using Windows.Foundation;
 using Windows.Graphics.Display;
 using Windows.UI.Core;
@@ -16,7 +19,9 @@ public sealed class WindowService : IWindowService
     public WindowViewMode ViewMode => _windowContext.ViewMode;
 
     private readonly WindowContext _windowContext;
+    private readonly SemaphoreSlim _borderlessLock = new(1, 1);
     private CoreCursor? _cursor;
+    private bool _isBorderless;
 
     public WindowService(WindowContext windowContext)
     {
@@ -27,11 +32,62 @@ public sealed class WindowService : IWindowService
     private void OnWindowSizeChanged(object sender, WindowSizeChangedEventArgs e)
     {
         ApplicationView view = ApplicationView.GetForCurrentView();
-        if (_windowContext.ViewMode == WindowViewMode.FullScreen && !view.IsFullScreenMode)
+        if (_windowContext.ViewMode == WindowViewMode.FullScreen && !_isBorderless && !view.IsFullScreenMode)
             _windowContext.ViewMode = WindowViewMode.Default;
     }
 
     public bool TryEnterFullScreen()
+    {
+        if (!BorderlessWindowHelper.IsSupported) return TryEnterSystemFullScreen();
+        if (_isBorderless) return true;
+
+        _ = EnterBorderlessAsync();
+        return true;
+    }
+
+    private async Task EnterBorderlessAsync()
+    {
+        SetBorderlessState(true);
+        if (await ApplyBorderlessStateAsync() || !_isBorderless) return;
+
+        SetBorderlessState(false);
+        TryEnterSystemFullScreen();
+    }
+
+    private async Task ExitBorderlessAsync()
+    {
+        SetBorderlessState(false);
+        if (await ApplyBorderlessStateAsync() || _isBorderless) return;
+
+        // The window is still borderless. Stay in full screen so the user can try again.
+        SetBorderlessState(true);
+    }
+
+    private void SetBorderlessState(bool isBorderless)
+    {
+        _isBorderless = isBorderless;
+        _windowContext.ViewMode = isBorderless ? WindowViewMode.FullScreen : WindowViewMode.Default;
+
+        // The system caption buttons cannot be hidden. Keep them in a title bar above the view, which
+        // is moved off the screen.
+        CoreApplication.GetCurrentView().TitleBar.ExtendViewIntoTitleBar = !isBorderless;
+    }
+
+    private async Task<bool> ApplyBorderlessStateAsync()
+    {
+        await _borderlessLock.WaitAsync();
+        try
+        {
+            // Read the state after waiting, so quick toggles end in the latest one.
+            return await BorderlessWindowHelper.TrySetBorderlessAsync(Window.Current.CoreWindow, _isBorderless);
+        }
+        finally
+        {
+            _borderlessLock.Release();
+        }
+    }
+
+    private bool TryEnterSystemFullScreen()
     {
         ApplicationView? view = ApplicationView.GetForCurrentView();
         if (view.TryEnterFullScreenMode())
@@ -45,6 +101,12 @@ public sealed class WindowService : IWindowService
 
     public void ExitFullScreen()
     {
+        if (_isBorderless)
+        {
+            _ = ExitBorderlessAsync();
+            return;
+        }
+
         ApplicationView? view = ApplicationView.GetForCurrentView();
         view?.ExitFullScreenMode();
         if (_windowContext.ViewMode == WindowViewMode.FullScreen)
@@ -66,6 +128,13 @@ public sealed class WindowService : IWindowService
 
     public async Task<bool> TryEnterCompactLayoutAsync(Size viewSize)
     {
+        if (_isBorderless)
+        {
+            // The compact overlay reuses the window frame, so the frame has to be restored first.
+            await ExitBorderlessAsync();
+            if (_isBorderless) return false;
+        }
+
         ApplicationView? view = ApplicationView.GetForCurrentView();
         ViewModePreferences? preferences = ViewModePreferences.CreateDefault(ApplicationViewMode.CompactOverlay);
         if (!viewSize.IsEmpty)

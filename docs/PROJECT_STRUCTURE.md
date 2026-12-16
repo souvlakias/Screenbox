@@ -43,6 +43,7 @@ Screenbox.slnx
 ├── Screenbox.UI/              # Shared UI components and custom controls
 ├── Screenbox.VideoView/       # Video rendering helper for playback surfaces
 ├── Screenbox.Lively/          # Lively Wallpaper integration support
+├── Screenbox.Borderless/      # Desktop process that makes the window borderless for full screen
 └── Screenbox.Core.Tests/      # Unit and integration tests for the core library
 ```
 
@@ -65,6 +66,10 @@ The VideoView project provides a helper for rendering video playback surfaces, a
 ### Lively Wallpaper Integration: Screenbox.Lively
 
 The Lively project provides integration support for Lively Wallpaper, allowing the application to interact with and control live wallpapers.
+
+### Borderless Window Process: Screenbox.Borderless
+
+This full trust process is bundled with the app. `WindowService` starts it to make the window borderless or restore it, which is not possible from inside the app container. It exits right after.
 
 ### Core Tests: Screenbox.Core.Tests
 
